@@ -11,7 +11,7 @@ using System.Text.RegularExpressions;
 using BepInEx;
 using BepInEx.Preloader.Core.Patching;
 
-[PatcherPluginInfo("local.sultan.daily.workshop", "Daily Steward Workshop", "1.1.0")]
+[PatcherPluginInfo("local.sultan.daily.workshop", "Daily Steward Workshop", "1.1.1")]
 public sealed class WorkshopUpdate : BasePatcher
 {
     public override void Initialize()
@@ -159,6 +159,24 @@ public sealed class WorkshopUpdate : BasePatcher
         File.Delete(marker);
     }
 
+    // Only staged files are disposable. Never remove rollback data or a pending marker.
+    static void ClearStaging(string state)
+    {
+        if (File.Exists(Path.Combine(state, "pending"))) return;
+        foreach (string name in Names.Append("receipt"))
+        {
+            string file = Path.Combine(state, name + ".new");
+            try
+            {
+                if (!File.Exists(file)) continue;
+                NoLink(file);
+                File.Delete(file);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
     internal static string Sync(string root)
     {
         string bep = Path.Combine(root, "BepInEx");
@@ -174,9 +192,15 @@ public sealed class WorkshopUpdate : BasePatcher
         if (parts.Length != 2) throw new IOException("Invalid receipt");
         var installed = new Release(parts[1]);
         Recover(state, plugins, installed);
-        if (parts[0] == "-") return "Standalone installation";
-        bool first = parts[0] == "AUTO";
-        string item = first ? Discover(root, installed) : Source(root, parts[0]);
+        try { return Apply(root, state, plugins, receipt, parts[0], installed); }
+        finally { ClearStaging(state); }
+    }
+
+    static string Apply(string root, string state, string plugins, string receipt, string binding, Release installed)
+    {
+        if (binding == "-") return "Standalone installation";
+        bool first = binding == "AUTO";
+        string item = first ? Discover(root, installed) : Source(root, binding);
         if (item == null) return "Waiting for a complete signed Workshop item; using local plugins";
         string data = Path.Combine(item, "Package");
         string file = Path.Combine(data, Manifest);
@@ -199,6 +223,7 @@ public sealed class WorkshopUpdate : BasePatcher
             CheckPlugin(Path.Combine(plugins, Names[i]), i, installed);
             string source = Path.Combine(data, Names[i]);
             CheckPlugin(source, i, next);
+            if (installed.Hashes[i] == next.Hashes[i]) continue;
             string stage = Path.Combine(state, Names[i] + ".new");
             File.Delete(stage);
             File.Copy(source, stage);

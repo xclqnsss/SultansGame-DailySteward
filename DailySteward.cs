@@ -26,13 +26,15 @@ using InputEventPtr = UnityEngine.InputSystem.LowLevel.InputEventPtr;
 using InputDevice = UnityEngine.InputSystem.InputDevice;
 using EscapeListener = Il2CppSystem.Action<UnityEngine.InputSystem.LowLevel.InputEventPtr,UnityEngine.InputSystem.InputDevice>;
 
-[BepInPlugin("local.sultan.daily","Daily Steward","1.11.1")]
+[BepInPlugin("local.sultan.daily","Daily Steward","1.11.2")]
 public class Steward : BasePlugin {
     internal static Steward Self;
     internal static ConfigEntry<bool> confirm,filter,fastBath,fastHome,fastBooks;
     internal static ConfigEntry<string> ledgerPosition;
     public override void Load(){
         Self=this;
+        try{RemoveStagedCopies(Paths.BepInExRootPath);}
+        catch(Exception e){Log.LogWarning("Workshop cleanup skipped: "+e.Message);}
         ledgerPosition=Config.Bind("Layout","LedgerPosition","28,218","今日事务距画布左上角的位置，拖动标题后保存。");
         confirm=Config.Bind("Daily","ConfirmEndTurn",true,"有未办事务时，在原版时钟动作开始前确认。");
         filter=Config.Bind("Daily","FilterUnavailable",true,"过回合时忽略人手不足的任务，排除人物视为保留。");
@@ -42,6 +44,27 @@ public class Steward : BasePlugin {
         AppDomain.CurrentDomain.SetData("local.sultan.daily.slotScore",new Func<Rite,int,Func<Card,int>>(Board.SlotScore));
         AddComponent<Board>();
         Log.LogInfo("Turn confirmation ready; no GameController patch");
+    }
+
+    // Legacy preloaders stage all three files even if only one has changed.
+    // Never touch a transaction, a backup, a link, or a file that differs from the live plugin.
+    internal static void RemoveStagedCopies(string root){
+        static bool Linked(string path)=>(System.IO.File.GetAttributes(path)&System.IO.FileAttributes.ReparsePoint)!=0;
+        string state=System.IO.Path.Combine(root,"DailyStewardUpdate");
+        string plugins=System.IO.Path.Combine(root,"plugins");
+        string gate=System.IO.Path.Combine(state,"sync.lock");
+        if(!System.IO.File.Exists(gate)||!System.IO.File.Exists(System.IO.Path.Combine(state,"installed.txt"))||
+           Linked(root)||Linked(state)||Linked(plugins)||Linked(gate))return;
+        using var guard=System.IO.File.Open(gate,System.IO.FileMode.Open,System.IO.FileAccess.Read,System.IO.FileShare.None);
+        if(System.IO.File.Exists(System.IO.Path.Combine(state,"pending")))return;
+        foreach(string file in new[]{"DailySteward.dll","FateFilters.dll","HandOrder.dll"}){
+            string copy=System.IO.Path.Combine(state,file+".new"),live=System.IO.Path.Combine(plugins,file);
+            if(!System.IO.File.Exists(copy)||!System.IO.File.Exists(live)||Linked(copy)||Linked(live))continue;
+            var size=new System.IO.FileInfo(copy).Length;
+            if(size<=0||size>32*1024*1024||size!=new System.IO.FileInfo(live).Length)continue;
+            if(System.IO.File.ReadAllBytes(copy).AsSpan().SequenceEqual(System.IO.File.ReadAllBytes(live)))
+                System.IO.File.Delete(copy);
+        }
     }
 }
 
@@ -546,6 +569,13 @@ public partial class Board : MonoBehaviour {
     int reviewPage;
     [HideFromIl2Cpp]
     void BuildReview(){
+        // Independent of the reminder list. This notice must never intercept the next click.
+        retryHint=Node(root.transform,"TurnRetry",-252,110,504,74,.5f,1);
+        var bg=retryHint.AddComponent<Image>();bg.color=shade;bg.raycastTarget=false;
+        Trim(retryHint,0,0,504,2,brass);
+        Trim(retryHint,0,72,504,2,brass);
+        Label(retryHint,"待办提醒加载失败，本回合尚未结束\n请检查待办，10 秒内再点「下一天」可继续",18,gold,Anchor.Center);
+        retryHint.SetActive(false);
         var panel=Node(modal.transform,"Review",0,0,ReviewWidth,300,.5f,.5f);
         reviewPanel=panel.GetComponent<RectTransform>();
         reviewPanel.pivot=new Vector2(.5f,.5f);
@@ -561,9 +591,9 @@ public partial class Board : MonoBehaviour {
                 out _,out reviewNames[i],out reviewStaff[i]);
         var pages=Node(panel.transform,"Pages",0,0,ReviewWidth,44);
         reviewPager=pages.GetComponent<RectTransform>();
-        LedgerButton(Node(pages.transform,"Prev",18,4,113,36),"上一页",()=>DrawReview(-1),false);
+        LedgerButton(Node(pages.transform,"Prev",18,4,113,36),"上一页",()=>ReviewStep(-1),false);
         reviewPageText=Label(Node(pages.transform,"Index",131,4,170,36),"",17,gold,Anchor.Center);
-        LedgerButton(Node(pages.transform,"Next",301,4,113,36),"下一页",()=>DrawReview(1),false);
+        LedgerButton(Node(pages.transform,"Next",301,4,113,36),"下一页",()=>ReviewStep(1),false);
         var footer=Node(panel.transform,"Footer",0,0,ReviewWidth,ReviewFoot);
         reviewFooter=footer.GetComponent<RectTransform>();
         Trim(footer,18,8,ReviewWidth-36,1,brass);
@@ -601,19 +631,60 @@ public partial class Board : MonoBehaviour {
         reviewFooter.anchoredPosition=new Vector2(0,-bottom);
         reviewPanel.sizeDelta=new Vector2(ReviewWidth,bottom+ReviewFoot);
     }
+    GameObject retryHint;
+    float retryUntil;
     [HideFromIl2Cpp]
-    internal bool Check(G g){
-        if(!root||!g||g.GameOver)return true;
-        if(modal.activeSelf||running||options.activeSelf||roster.activeSelf||menu.activeSelf||homePending)return false;
-        if(!Steward.confirm.Value)return true;
-        var p=Common.Player;if(p==null)return true;
-        reviewItems=Missing(p);if(reviewItems.Count==0)return true;
-        pending=g;pendingPlayer=p.Pointer;round=p.round;
-        reviewPage=0;DrawReview(0);
-        modal.SetActive(true);return false;
+    void Cancel(){
+        pending=null;pendingPlayer=IntPtr.Zero;reviewItems=null;retryUntil=0;
+        if(modal)modal.SetActive(false);
+        if(retryHint)retryHint.SetActive(false);
     }
     [HideFromIl2Cpp]
-    void Cancel(){pending=null;pendingPlayer=IntPtr.Zero;reviewItems=null;modal.SetActive(false);}
+    bool TurnBlocked(G g)=>running||homePending||(options&&options.activeSelf)||(roster&&roster.activeSelf)||
+        (menu&&menu.activeSelf)||Busy(g)||(g.NextRoundMask&&g.NextRoundMask.activeInHierarchy);
+    [HideFromIl2Cpp]
+    bool ClockReady(G g)=>g&&g==G.Inst&&g==clockOwner&&!g.GameOver&&g.isActiveAndEnabled&&
+        clockButton&&clockButton.isActiveAndEnabled&&clockButton.IsInteractable()&&
+        clockButton.onClick.Pointer==turnGate.Pointer;
+    [HideFromIl2Cpp]
+    bool CanRetry(G g)=>Time.unscaledTime<retryUntil&&SameTurn(g)&&ClockReady(g)&&
+        !TurnBlocked(g)&&!g.HasRitePanelShow()&&!g.HasCardInfoShow();
+    [HideFromIl2Cpp]
+    void ReviewFailed(Exception error){
+        // The first failed click never advances time. Keep only this player's turn for one retry.
+        reviewItems=null;
+        if(modal)modal.SetActive(false);
+        float now=Time.unscaledTime;
+        ignoreClockUntil=now+.8f;retryUntil=now+10f;
+        if(retryHint)retryHint.SetActive(true);
+        Steward.Self.Log.LogWarning("Turn reminder failed: "+error);
+    }
+    [HideFromIl2Cpp]
+    void ReviewStep(int step){
+        if(!SameTurn(G.Inst)||retryUntil>0){Cancel();return;}
+        try{DrawReview(step);}
+        catch(Exception error){ReviewFailed(error);}
+    }
+    [HideFromIl2Cpp]
+    bool Check(G g){
+        if(modal&&modal.activeSelf)return false;
+        if(retryUntil>0){
+            bool proceed=CanRetry(g);
+            Cancel();
+            if(proceed)return true;
+        }
+        if(TurnBlocked(g))return false;
+        var p=Common.Player;if(p==null)return false;
+        if(!Steward.confirm.Value)return true;
+        pending=g;pendingPlayer=p.Pointer;round=p.round;
+        try{
+            reviewItems=Missing(p);
+            if(reviewItems.Count==0){Cancel();return true;}
+            reviewPage=0;DrawReview(0);
+            modal.SetActive(true);
+        }catch(Exception error){ReviewFailed(error);}
+        return false;
+    }
     // MainUI/Next Round runs OnNextRound and four SetActive callbacks in order.
     // Hold the complete click, including the night animation, until confirmation.
     [HideFromIl2Cpp]
@@ -644,13 +715,8 @@ public partial class Board : MonoBehaviour {
     }
     [HideFromIl2Cpp]
     void ClockPressed(G g,Button button,Button.ButtonClickedEvent original){
-        if(!g||!button||G.Inst!=g||clockButton!=button||Time.unscaledTime<ignoreClockUntil)return;
-        try{
-            if(!failed&&!Check(g))return;
-        }catch(Exception ex){
-            Cancel();Steward.Self.Log.LogWarning("Turn reminder failed: "+ex);
-            return;
-        }
+        if(button!=clockButton||Time.unscaledTime<ignoreClockUntil||!ClockReady(g))return;
+        if(!failed&&root&&!Check(g))return;
         FireClock(original);
     }
     [HideFromIl2Cpp]
@@ -666,8 +732,7 @@ public partial class Board : MonoBehaviour {
     [HideFromIl2Cpp]
     void Continue(){
         var g=G.Inst;
-        bool valid=SameTurn(g)&&!g.GameOver&&g.isActiveAndEnabled&&clockButton&&
-            clockButton.isActiveAndEnabled&&clockButton.IsInteractable()&&clockButton.onClick.Pointer==turnGate.Pointer;
+        bool valid=modal&&modal.activeSelf&&retryUntil==0&&SameTurn(g)&&ClockReady(g)&&!TurnBlocked(g);
         Cancel();
         if(valid)FireClock(originalTurn);
     }
@@ -677,8 +742,10 @@ public partial class Board : MonoBehaviour {
         // Key presses last one frame. Do not gate them on the ledger refresh timer.
         if(watchingSettings)TickSettingsInput();
         float now=Time.unscaledTime;
-        if(failed||(now<refresh&&(!running||now<delay)&&(!homePending||now<homeCheck)))return;
+        if(failed)return;
         try{
+            if(retryUntil>0&&!CanRetry(G.Inst))Cancel();
+            if(now<refresh&&(!running||now<delay)&&(!homePending||now<homeCheck))return;
             bool repaint=now>=refresh;
             if(repaint)refresh=now+((running||homePending) ? .28f : .45f);
             if(!root)Build();
@@ -749,7 +816,12 @@ public partial class Board : MonoBehaviour {
             running=homePending=false;homePool=null;
             Steward.Self.Log.LogError(e);
             if(!root||!modal||!ready){failed=true;if(root)root.SetActive(false);}
-            else {menu.SetActive(false);Cancel();box.SetActive(false);refresh=Time.unscaledTime+3;}
+            else {
+                menu.SetActive(false);
+                // The ledger can fail on the same data as Missing. Preserve the independent retry.
+                if(retryUntil<=0)Cancel();
+                box.SetActive(false);refresh=Time.unscaledTime+3;
+            }
         }
     }
 
