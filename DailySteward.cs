@@ -26,7 +26,7 @@ using InputEventPtr = UnityEngine.InputSystem.LowLevel.InputEventPtr;
 using InputDevice = UnityEngine.InputSystem.InputDevice;
 using EscapeListener = Il2CppSystem.Action<UnityEngine.InputSystem.LowLevel.InputEventPtr,UnityEngine.InputSystem.InputDevice>;
 
-[BepInPlugin("local.sultan.daily","Daily Steward","1.11.0")]
+[BepInPlugin("local.sultan.daily","Daily Steward","1.11.1")]
 public class Steward : BasePlugin {
     internal static Steward Self;
     internal static ConfigEntry<bool> confirm,filter,fastBath,fastHome,fastBooks;
@@ -1575,7 +1575,7 @@ public partial class Board {
         LedgerButton(Node(a,"Done",160,246,138,42),"完成",()=>menu.SetActive(false),true);
         advancedMenu.SetActive(false);
         BuildGrantMenu();
-        dailyMenu=Node(menu.transform,"DailySettings",0,0,350,416);
+        dailyMenu=Node(menu.transform,"DailySettings",0,0,350,464);
         PageHeading(dailyMenu,350,"提醒与剧情");
         var d=dailyMenu.transform;
         void Switch(int y,string caption,ConfigEntry<bool> entry){
@@ -1594,9 +1594,13 @@ public partial class Board {
         Switch(148,"浴场快进",Steward.fastBath);
         Switch(196,"治理家业快进",Steward.fastHome);
         Switch(244,"书店、淘书、藏书室快进",Steward.fastBooks);
-        Label(Node(d,"Note",12,290,326,62),"已排除人物不计入可派人手\n快进不花钱、不重投，特殊剧情手动处理",16,muted,Anchor.Center);
-        LedgerButton(Node(d,"Back",12,360,158,44),"返回",BackFromSettings,false);
-        LedgerButton(Node(d,"Done",180,360,158,44),"完成",()=>menu.SetActive(false),true);
+        // The preloader reads this shared setting before any plugin starts.
+        // Keep existing preferences and change only the console, never disk logging.
+        if(ConfigFile.CoreConfig.TryGetEntry<bool>("Logging.Console","Enabled",out var console))
+            Switch(292,"框架日志窗口（重启生效）",console);
+        Label(Node(d,"Note",12,338,326,62),"已排除人物不计入可派人手\n快进不花钱、不重投，特殊剧情手动处理",16,muted,Anchor.Center);
+        LedgerButton(Node(d,"Back",12,408,158,44),"返回",BackFromSettings,false);
+        LedgerButton(Node(d,"Done",180,408,158,44),"完成",()=>menu.SetActive(false),true);
         dailyMenu.SetActive(false);
         passMenu=Node(menu.transform,"PassSettings",0,0,310,310);
         PageHeading(passMenu,310,"用卡设置");
