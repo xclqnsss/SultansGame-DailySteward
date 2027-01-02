@@ -26,6 +26,9 @@ $pluginRefs += "/r:gameplay=$interop\Game.dll"
 foreach ($target in 'DailySteward','HandOrder','FateFilters','WorkshopUpdate') {
     $name = $target
     $extra = $pluginRefs
+    if ($target -eq 'DailySteward') {
+        $extra += "/r:$interop\UnityEngine.AnimationModule.dll"
+    }
     if ($target -eq 'WorkshopUpdate') {
         $name = 'DailyStewardWorkshop'
         $extra = @("/r:$core\BepInEx.Preloader.Core.dll","/resource:$PSScriptRoot\publisher.der,publisher.der")
